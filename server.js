@@ -232,6 +232,13 @@ app.post('/api/odoo-livechat', (req, res) => {
         }
 
         const payload = req.body;
+        console.log('[ODOO LIVECHAT - EVENTO RECIBIDO]', {
+            model: payload?._model,
+            action: payload?._action,
+            channel_type: payload?.channel_type,
+            id: payload?._id ?? payload?.id,
+            create_date: payload?.create_date
+        });
 
         if (!payload || typeof payload !== 'object') {
             return res.status(400).json({
