@@ -1,9 +1,11 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const { timingSafeEqual } = require('node:crypto');
 
 const app = express();
 app.use(cors());
+app.use(express.json({ limit: '100kb' }));
 
 const ODOO_URL = process.env.ODOO_URL;
 const DB = process.env.DB;
@@ -184,6 +186,105 @@ const ALARM_DOT_COM_PACKAGES = [
 ];
 
 const categoryReferenceTree = require('./categoryReferenceTree.json');
+
+function secureCompare(received, expected) {
+    if (typeof received !== 'string' || typeof expected !== 'string') {
+        return false;
+    }
+
+    const receivedBuffer = Buffer.from(received, 'utf8');
+    const expectedBuffer = Buffer.from(expected, 'utf8');
+
+    if (receivedBuffer.length !== expectedBuffer.length) {
+        return false;
+    }
+
+    return timingSafeEqual(receivedBuffer, expectedBuffer);
+}
+
+app.get('/api/odoo-livechat', (req, res) => {
+    return res.status(200).json({
+        service: 'odoo-livechat-webhook',
+        status: 'online'
+    });
+});
+
+//node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+
+app.post('/api/odoo-livechat', (req, res) => {
+    try {
+        const expectedSecret = process.env.ODOO_WEBHOOK_SECRET;
+        const receivedSecret = req.query.token;
+
+        if (!expectedSecret) {
+            console.error('Falta ODOO_WEBHOOK_SECRET');
+            return res.status(500).json({
+                ok: false,
+                error: 'Server configuration error'
+            });
+        }
+
+        if (!secureCompare(receivedSecret, expectedSecret)) {
+            return res.status(401).json({
+                ok: false,
+                error: 'Unauthorized'
+            });
+        }
+
+        const payload = req.body;
+
+        if (!payload || typeof payload !== 'object') {
+            return res.status(400).json({
+                ok: false,
+                error: 'Invalid payload'
+            });
+        }
+
+        if (payload._model !== 'discuss.channel') {
+            return res.status(400).json({
+                ok: false,
+                error: 'Unexpected Odoo model'
+            });
+        }
+
+        if (payload.channel_type !== 'livechat') {
+            return res.status(200).json({
+                ok: true,
+                ignored: true,
+                reason: 'Not a livechat session'
+            });
+        }
+
+        const channelId = Number(payload._id);
+
+        if (!Number.isInteger(channelId) || channelId <= 0) {
+            return res.status(400).json({
+                ok: false,
+                error: 'Invalid conversation ID'
+            });
+        }
+
+        console.log(JSON.stringify({
+            event: 'odoo_livechat_session_created',
+            channel_id: channelId,
+            created_at: payload.create_date ?? null
+        }));
+
+        return res.status(200).json({
+            ok: true,
+            received: true,
+            channel_id: channelId
+        });
+
+    } catch (error) {
+        console.error('Live Chat webhook error:', error.message);
+
+        return res.status(500).json({
+            ok: false,
+            error: 'Internal server error'
+        });
+    }
+});
 
 app.get('/api/carruselprincipal', async (req, res) => {
     try {
