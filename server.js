@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const { timingSafeEqual } = require('node:crypto');
+const { waitUntil } = require('@vercel/functions');
 
 const app = express();
 app.use(cors());
@@ -202,6 +203,68 @@ function secureCompare(received, expected) {
     return timingSafeEqual(receivedBuffer, expectedBuffer);
 }
 
+async function sendTelegramAlert(channelId, createdAt) {
+
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+    const chatId = process.env.TELEGRAM_CHAT_ID;
+
+    if (!botToken || !chatId) {
+        throw new Error('Faltan TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID');
+    }
+
+    const message = [
+        '¡Hay un nuevo visitante en Maple!',
+        '',
+        'Un visitante inició una conversación en el sitio web.',
+        '',
+        `Conversación en Odoo: #${channelId}`,
+        `Fecha: ${createdAt || 'No disponible'}`,
+        '',
+        'Entra a Odoo → Live Chat → Sesiones para atenderlo.'
+    ].join('\n');
+
+    const controller = new AbortController();
+
+    const timeout = setTimeout(() => {
+        controller.abort();
+    }, 8000);
+
+    try {
+
+        const response = await fetch(
+            `https://api.telegram.org/bot${botToken}/sendMessage`,
+            {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    chat_id: chatId,
+                    text: message,
+                    disable_notification: false
+                }),
+                signal: controller.signal
+            }
+        );
+
+        const result = await response.json();
+
+        if (!response.ok || !result.ok) {
+            throw new Error(
+                result.description || `Telegram HTTP ${response.status}`
+            );
+        }
+
+        console.log('[TELEGRAM] Notificación enviada', {
+            channel_id: channelId,
+            message_id: result.result.message_id
+        });
+
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
 app.get('/api/odoo-livechat', (req, res) => {
     return res.status(200).json({
         service: 'odoo-livechat-webhook',
@@ -211,7 +274,7 @@ app.get('/api/odoo-livechat', (req, res) => {
 
 //node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 
-app.post('/api/odoo-livechat', (req, res) => {
+app.post('/api/odoo-livechat', async (req, res) => {
     try {
         const expectedSecret = process.env.ODOO_WEBHOOK_SECRET;
         const receivedSecret = req.query.token;
@@ -276,6 +339,19 @@ app.post('/api/odoo-livechat', (req, res) => {
             channel_id: channelId,
             created_at: payload.create_date ?? null
         }));
+
+        const telegramTask = sendTelegramAlert(
+            channelId,
+            payload.create_date
+        ).catch(error => {
+            console.error('[TELEGRAM] Error al enviar notificación:', error.message);
+        });
+
+        if (process.env.VERCEL === '1') {
+            waitUntil(telegramTask);
+        } else {
+            await telegramTask;
+        }
 
         return res.status(200).json({
             ok: true,
